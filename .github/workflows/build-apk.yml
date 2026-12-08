@@ -14,7 +14,7 @@ permissions:
 
 jobs:
   build:
-    name: Build ASTRA APK
+    name: Build ASTRA Android APK
     runs-on: ubuntu-latest
 
     steps:
@@ -27,18 +27,24 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Find and extract ZIP
+      - name: Locate ZIP
+        id: archive
         shell: bash
         run: |
           ZIP=$(find . -maxdepth 3 -type f -iname "*.zip" | head -n 1)
 
           if [ -z "$ZIP" ]; then
-            echo "ZIP file not found!"
+            echo "ERROR: ZIP topilmadi!"
             exit 1
           fi
 
+          echo "file=$ZIP" >> "$GITHUB_OUTPUT"
+          echo "Topildi: $ZIP"
+
+      - name: Extract project
+        run: |
           mkdir -p extracted
-          unzip -o "$ZIP" -d extracted
+          unzip -o "${{ steps.archive.outputs.file }}" -d extracted
 
       - name: Locate Android project
         id: project
@@ -47,21 +53,115 @@ jobs:
           SETTINGS=$(find extracted -type f -name settings.gradle.kts | head -n 1)
 
           if [ -z "$SETTINGS" ]; then
-            echo "Android Gradle project not found!"
+            echo "ERROR: settings.gradle.kts topilmadi!"
             exit 1
           fi
 
-          PROJECT_DIR=$(dirname "$SETTINGS")
+          DIR=$(dirname "$SETTINGS")
 
-          if [ ! -f "$PROJECT_DIR/app/build.gradle.kts" ]; then
-            echo "app/build.gradle.kts not found!"
+          if [ ! -f "$DIR/app/build.gradle.kts" ]; then
+            echo "ERROR: app/build.gradle.kts topilmadi!"
             exit 1
           fi
 
-          echo "dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
-          echo "Project: $PROJECT_DIR"
+          echo "dir=$DIR" >> "$GITHUB_OUTPUT"
 
-      - name: Install Gradle
+      - name: Fix Compose Compiler configuration
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          import os
+
+          root = Path(os.environ["PROJECT_DIR"])
+          root_file = root / "build.gradle.kts"
+          app_file = root / "app" / "build.gradle.kts"
+
+          if not root_file.exists() or not app_file.exists():
+              raise SystemExit("Gradle fayllari topilmadi!")
+
+          # Root Gradle: Compose plugin versiyasini e'lon qilish
+          text = root_file.read_text()
+
+          compose_plugin = (
+              'id("org.jetbrains.kotlin.plugin.compose") '
+              'version "2.0.21" apply false'
+          )
+
+          if "org.jetbrains.kotlin.plugin.compose" not in text:
+              match = re.search(r'plugins\s*\{', text)
+              if not match:
+                  raise SystemExit(
+                      "Root build.gradle.kts ichida plugins bloki topilmadi"
+                  )
+
+              start = match.end()
+              depth = 1
+              i = start
+
+              while i < len(text) and depth:
+                  if text[i] == "{":
+                      depth += 1
+                  elif text[i] == "}":
+                      depth -= 1
+                  i += 1
+
+              if depth:
+                  raise SystemExit("Root plugins bloki noto'g'ri")
+
+              text = text[:i-1] + "\n    " + compose_plugin + "\n" + text[i-1:]
+
+          root_file.write_text(text)
+
+          # App Gradle: Compose pluginini qo'shish
+          text = app_file.read_text()
+
+          if "org.jetbrains.kotlin.plugin.compose" not in text:
+              match = re.search(r'plugins\s*\{', text)
+              if not match:
+                  raise SystemExit(
+                      "App build.gradle.kts ichida plugins bloki topilmadi"
+                  )
+
+              start = match.end()
+              depth = 1
+              i = start
+
+              while i < len(text) and depth:
+                  if text[i] == "{":
+                      depth += 1
+                  elif text[i] == "}":
+                      depth -= 1
+                  i += 1
+
+              if depth:
+                  raise SystemExit("App plugins bloki noto'g'ri")
+
+              text = (
+                  text[:i-1]
+                  + '\n    id("org.jetbrains.kotlin.plugin.compose")\n'
+                  + text[i-1:]
+              )
+
+          # Kotlin 2.0 da eski compiler extension sozlamasi kerak emas
+          text = re.sub(
+              r'composeOptions\s*\{[^{}]*\}',
+              '',
+              text,
+              flags=re.MULTILINE
+          )
+
+          app_file.write_text(text)
+
+          print("Compose Compiler konfiguratsiyasi yangilandi.")
+          print("Root:", root_file)
+          print("App:", app_file)
+          PY
+        env:
+          PROJECT_DIR: ${{ steps.project.outputs.dir }}
+
+      - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
@@ -72,17 +172,13 @@ jobs:
           cd "${{ steps.project.outputs.dir }}"
           gradle --no-daemon --stacktrace assembleDebug
 
-      - name: Locate APK
-        if: success()
-        run: |
-          find extracted -type f -name "*.apk"
-
       - name: Upload APK
         if: success()
         uses: actions/upload-artifact@v4
         with:
           name: ASTRA-EAV-AI-APK
-          path: extracted/**/build/outputs/apk/**/*.apk
+          path: |
+            extracted/**/build/outputs/apk/**/*.apk
           if-no-files-found: error
           retention-days: 30
 
@@ -94,3 +190,4 @@ jobs:
           path: |
             extracted/**/build/reports/**
           if-no-files-found: ignore
+          retention-days: 7
