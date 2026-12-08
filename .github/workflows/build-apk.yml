@@ -1,11 +1,12 @@
 
-name: ASTRA EAV AI - Build APK
+name: ASTRA EAV AI - APK Builder
 
 on:
   workflow_dispatch:
   push:
     paths:
-      - 'ASTRA-EAV-AI-2.1.zip'
+      - '*.zip'
+      - '**/*.zip'
       - '.github/workflows/build-apk.yml'
 
 permissions:
@@ -13,49 +14,89 @@ permissions:
 
 jobs:
   build:
+    name: Build Android APK
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
-      - name: Setup Java
-        uses: actions/setup-java@v4
+      - name: Setup JDK
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v5
 
-      - name: Extract project ZIP
+      - name: Locate ZIP
+        id: archive
+        shell: bash
         run: |
-          mkdir extracted
-          unzip -q ASTRA-EAV-AI-2.1.zip -d extracted
+          ZIP=$(find . -maxdepth 3 -type f -iname "*.zip" | head -n 1)
 
-      - name: Find Android project
-        id: project
-        run: |
-          WRAPPER=$(find extracted -type f -name gradlew | head -n 1)
-          if [ -z "$WRAPPER" ]; then
-            echo "Gradle wrapper not found in ZIP!"
+          if [ -z "$ZIP" ]; then
+            echo "ERROR: Repository ichida ZIP topilmadi!"
             exit 1
           fi
+
+          echo "ZIP topildi: $ZIP"
+          echo "file=$ZIP" >> "$GITHUB_OUTPUT"
+
+      - name: Extract ZIP
+        run: |
+          mkdir -p extracted
+          unzip -o "${{ steps.archive.outputs.file }}" -d extracted
+          echo "ZIP tarkibi:"
+          find extracted -maxdepth 3 -type f | head -100
+
+      - name: Locate Gradle project
+        id: project
+        shell: bash
+        run: |
+          WRAPPER=$(find extracted -type f -name gradlew | head -n 1)
+
+          if [ -z "$WRAPPER" ]; then
+            echo "ERROR: ZIP ichida gradlew topilmadi!"
+            echo "Gradle fayllari:"
+            find extracted -type f \( -name "build.gradle*" -o -name "settings.gradle*" \)
+            exit 1
+          fi
+
           PROJECT_DIR=$(dirname "$WRAPPER")
-          echo "dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
           chmod +x "$WRAPPER"
 
+          echo "Project directory: $PROJECT_DIR"
+          echo "dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+
       - name: Build Debug APK
+        shell: bash
         run: |
           cd "${{ steps.project.outputs.dir }}"
-          ./gradlew assembleDebug --stacktrace
+          ./gradlew --no-daemon --stacktrace assembleDebug
+
+      - name: Find APK
+        if: success()
+        run: |
+          find extracted -type f -name "*.apk" -print
 
       - name: Upload APK
-        uses: actions/upload-artifact@v4
+        if: success()
+        uses: actions/upload-artifact@v6
         with:
           name: ASTRA-EAV-AI-APK
-          path: |
-            extracted/**/build/outputs/apk/**/*.apk
+          path: extracted/**/build/outputs/apk/**/*.apk
           if-no-files-found: error
           retention-days: 30
-          
+
+      - name: Save build logs
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: ASTRA-EAV-AI-Build-Logs
+          path: |
+            **/build/reports/
+            **/build/test-results/
+          if-no-files-found: ignore
+          retention-days: 7
